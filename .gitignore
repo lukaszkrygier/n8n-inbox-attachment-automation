@@ -1,0 +1,22 @@
+# Local credentials and configuration
+.env
+.env.*
+!.env.example
+*.local.json
+
+# Runtime files and execution data
+/n8n-files/
+/n8n_data/
+/executions/
+/attachments/
+/logs/
+/dumps/
+*.log
+*.dump
+*.backup
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

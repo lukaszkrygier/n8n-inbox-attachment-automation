@@ -1,0 +1,547 @@
+{
+  "name": "P02 – Inbox & Attachment Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {},
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        48,
+        -16
+      ],
+      "id": "f801212e-ece1-4f9f-9dde-26e4e47c372d",
+      "name": "Gmail Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH registered AS (\n    INSERT INTO email_processing (\n        message_id,\n        sender_email,\n        subject,\n        sent_at,\n        attachment_count\n    )\n    VALUES ($1, $2, $3, $4, $5)\n    ON CONFLICT (message_id) DO NOTHING\n    RETURNING message_id\n)\nSELECT EXISTS (\n    SELECT 1 FROM registered\n) AS is_new;",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [\n    $json.message_id,\n    $json.sender_email,\n    $json.subject,\n    $json.sent_at,\n    $json.attachment_count\n] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        432,
+        -16
+      ],
+      "id": "793a44f1-ad47-4210-b9cc-1c290da567c4",
+      "name": "Register Email"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "ace85c0d-e364-4fe8-8295-ac970c447819",
+              "leftValue": "={{ $json.is_new }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        608,
+        -16
+      ],
+      "id": "a8bebddd-3316-44d5-a669-d9b86b1d1d36",
+      "name": "Is New Email?"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Restore original email data\nconst original = $('Normalize Email').item;\nconst email = original.json;\n\n// Prepare text for classification\nconst subject = email.subject.toLowerCase();\nconst body = email.body.toLowerCase();\n\n// Classification rules\nfunction classify(text) {\n  if (/\\b(invoice|rechnung|invoices|rechnungen)\\b/.test(text)) {\n    return \"invoice\";\n  }\n\n  if (/\\b(order|bestellung|orders|bestellungen)\\b/.test(text)) {\n    return \"order\";\n  }\n\n  return \"other\";\n}\n\n// Prioritize subject over email body\nlet category = classify(subject);\n\nif (category === \"other\") {\n  category = classify(body);\n}\n\n// Preserve email data and attachments\nreturn {\n  json: {\n    ...email,\n    category\n  },\n  binary: original.binary ?? {}\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        832,
+        -112
+      ],
+      "id": "05c1538c-3ac4-4c9f-92bb-6881b7b2c7a6",
+      "name": "Classify Email"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const email = $input.item.json;\nconst attachments = $input.item.binary ?? {};\n\n// Extract email properties\nconst messageId = email.id ?? null;\nconst sender = email.from?.value?.[0]?.address ?? null;\nconst subject = email.subject ?? \"\";\nconst body = email.text ?? \"\";\nconst date = email.date ?? null;\n\n// Extract attachment metadata\nconst attachmentKeys = Object.keys(attachments);\n\nconst attachmentMetadata = attachmentKeys.map(key => {\n  const file = attachments[key];\n\n  return {\n    binary_key: key,\n    file_name: file.fileName ?? null,\n    file_extension: file.fileExtension ?? null,\n    mime_type: file.mimeType ?? null\n  };\n});\n\n// Return normalized email and original attachments\nreturn {\n  json: {\n    message_id: messageId,\n    sender_email: sender,\n    subject,\n    body,\n    sent_at: date,\n    attachment_count: attachmentKeys.length,\n    attachments: attachmentMetadata\n  },\n  binary: attachments\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        -16
+      ],
+      "id": "eea61bab-96bb-43d0-9e29-ea3a7d4eee53",
+      "name": "Normalize Email"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const email = $input.item.json;\nconst binary = $input.item.binary ?? {};\nconst errors = [];\n\n// Check required email information\nif (!email.sender_email) {\n  errors.push(\"Missing sender email\");\n}\n\nif (!email.subject.trim() && !email.body.trim()) {\n  errors.push(\"Missing email content\");\n}\n\n// Check required attachments\nif ([\"invoice\", \"order\"].includes(email.category)\n    && email.attachment_count === 0) {\n  errors.push(\"Missing required attachment\");\n}\n\n// Define allowed file types\nconst allowedTypes = {\n  pdf: [\"application/pdf\"],\n  xlsx: [\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\"],\n  csv: [\"text/csv\", \"application/csv\"]\n};\n\nconst allowedExtensions = email.category === \"invoice\"\n  ? [\"pdf\"]\n  : [\"pdf\", \"xlsx\", \"csv\"];\n\n// Validate each attachment\nfor (const file of email.attachments) {\n  const extension = file.file_extension?.toLowerCase();\n\n  if (!file.file_name || !binary[file.binary_key]) {\n    errors.push(\"Missing attachment data\");\n    continue;\n  }\n\n  if (!allowedExtensions.includes(extension)) {\n    errors.push(`Unsupported file type: ${file.file_name}`);\n  } else if (!allowedTypes[extension].includes(file.mime_type)) {\n    errors.push(`Invalid MIME type: ${file.file_name}`);\n  }\n}\n\n// Return validation results\nreturn {\n  json: {\n    ...email,\n    is_valid: errors.length === 0,\n    error_reason: errors.length > 0\n      ? errors.join(\"; \")\n      : null\n  },\n  binary\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        -112
+      ],
+      "id": "90645386-cd2c-4236-8597-33d2a139e0d3",
+      "name": "Validate Email & Attachments"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "392254b9-f3ee-4300-9f5f-b0416c886d68",
+              "leftValue": "={{ $json.is_valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1184,
+        -112
+      ],
+      "id": "d4300737-2193-4221-b1f2-55c9d73abe97",
+      "name": "Is Valid Email?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE email_processing\nSET\n    category = $2,\n    status = 'invalid',\n    error_reason = $3,\n    processed_at = NOW()\nWHERE message_id = $1\nRETURNING message_id, status, error_reason;",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [\n    $json.message_id,\n    $json.category,\n    $json.error_reason\n] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1440,
+        32
+      ],
+      "id": "368d6cf9-a8f2-41be-8ae6-d080acdbe583",
+      "name": "Record Invalid Email"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "856d5cf8-1355-488e-ba45-e6aed528b0d6",
+              "leftValue": "={{ $json.attachment_count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1440,
+        -272
+      ],
+      "id": "dd1d8c26-cca5-4136-a00e-51fd1433a80c",
+      "name": "Has Attachments?"
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = [];\n\nconst folders = {\n  invoice: \"invoices\",\n  order: \"orders\",\n  other: \"other\"\n};\n\nfor (const [index, item] of $input.all().entries()) {\n  const email = item.json;\n  const folder = folders[email.category];\n\n  if (!folder || !/^[a-zA-Z0-9_-]+$/.test(email.message_id)) {\n    throw new Error(\"Invalid category or message ID\");\n  }\n\n  for (const [i, file] of email.attachments.entries()) {\n\n    // Sanitize the original file name\n    const safeName = file.file_name\n      .replace(/\\.[^.]+$/, \"\")\n      .replace(/[^a-zA-Z0-9_-]/g, \"_\")\n      .slice(0, 100);\n\n    // Generate a unique file name\n    const fileName =\n      `${email.message_id}_${i}_${safeName}.${file.file_extension.toLowerCase()}`;\n\n    const filePath =\n      `/home/node/.n8n-files/p02/${folder}/${fileName}`;\n\n    results.push({\n      json: {\n        message_id: email.message_id,\n        category: email.category,\n        file_name: fileName,\n        file_path: filePath\n      },\n      binary: {\n        data: item.binary[file.binary_key]\n      },\n      pairedItem: { item: index }\n    });\n  }\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1648,
+        -368
+      ],
+      "id": "86cd143a-3498-4b20-adb8-907af78a5c1a",
+      "name": "Prepare Attachments"
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $json.file_path }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        1840,
+        -368
+      ],
+      "id": "2416b6d7-5d76-49c6-b40e-21a6e66629e2",
+      "name": "Save Attachments"
+    },
+    {
+      "parameters": {
+        "jsCode": "const emails = new Map();\n\nfor (const [index, item] of $input.all().entries()) {\n  const file = $('Prepare Attachments').itemMatching(index).json;\n\n  if (!emails.has(file.message_id)) {\n    emails.set(file.message_id, {\n      message_id: file.message_id,\n      category: file.category,\n      saved_files: []\n    });\n  }\n\n  emails.get(file.message_id).saved_files.push(file.file_path);\n}\n\nreturn Array.from(emails.values()).map(email => ({\n  json: {\n    ...email,\n    saved_attachment_count: email.saved_files.length\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2032,
+        -368
+      ],
+      "id": "b8a4836f-162e-4545-8e4b-e4d8b97b8fb6",
+      "name": "Group Saved Attachments"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE email_processing\nSET\n    category = $2,\n    status = 'processed',\n    saved_files = $3::jsonb,\n    error_reason = NULL,\n    processed_at = NOW()\nWHERE message_id = $1\nRETURNING message_id, category, status, saved_files;",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [\n    $json.message_id,\n    $json.category,\n    JSON.stringify($json.saved_files ?? [])\n] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        2256,
+        16
+      ],
+      "id": "97baa4eb-ea52-4429-bb29-c12fbeb49bb0",
+      "name": "Record Processed Email"
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.message_id }}",
+        "labelIds": []
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2448,
+        16
+      ],
+      "id": "986ff74d-6b5d-434d-91ec-924a0299cf54",
+      "name": "Label Processed Email"
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.message_id }}",
+        "labelIds": []
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1664,
+        32
+      ],
+      "id": "7ea722d1-429c-4008-9d22-fb7d5ecf0557",
+      "name": "Label Invalid Email"
+    },
+    {
+      "parameters": {
+        "content": "## 01 — Email Ingestion & Normalization\n\nRetrieve incoming emails and convert their\ndata into a standardized internal format.",
+        "height": 768,
+        "width": 368,
+        "color": "#6A70C8"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        0,
+        -496
+      ],
+      "typeVersion": 1,
+      "id": "6fe815d5-af14-4118-8b1d-a88ea1a2c204",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "## 02 — Duplicate Prevention\n\nRegister incoming messages in PostgreSQL\nand prevent repeated processing.",
+        "height": 768,
+        "width": 384,
+        "color": "#9466C2"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        384,
+        -496
+      ],
+      "typeVersion": 1,
+      "id": "194e2d07-84fb-4a01-b14c-2f82e70cc12b",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "## 03 — Classification & Validation\n\nCategorize emails and validate required\ninformation and attachment types.",
+        "height": 768,
+        "width": 560,
+        "color": "#C58934"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        784,
+        -496
+      ],
+      "typeVersion": 1,
+      "id": "2fae9c2d-363f-4ab8-bb54-b31d14245dcf",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "## 04 — Attachment Processing\n\nGenerate unique filenames, store attachments in\ncategory-specific directories and group saved files.",
+        "height": 384,
+        "width": 1296,
+        "color": "#64A24E"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1360,
+        -496
+      ],
+      "typeVersion": 1,
+      "id": "c1759ce1-9e57-44be-aadd-ef434a95ef62",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "## 05 — Status Tracking & Email Labeling\n\nRecord processing outcomes in PostgreSQL and\napply corresponding Gmail status labels.",
+        "height": 368,
+        "width": 1296,
+        "color": "#7D7D7D"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1360,
+        -96
+      ],
+      "typeVersion": 1,
+      "id": "6e428f2a-620b-40e4-acc5-a52530de1059",
+      "name": "Sticky Note4"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Register Email": {
+      "main": [
+        [
+          {
+            "node": "Is New Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Email?": {
+      "main": [
+        [
+          {
+            "node": "Classify Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Email": {
+      "main": [
+        [
+          {
+            "node": "Register Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Email": {
+      "main": [
+        [
+          {
+            "node": "Validate Email & Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Email & Attachments": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Email?": {
+      "main": [
+        [
+          {
+            "node": "Has Attachments?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Invalid Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Attachments?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Processed Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Attachments": {
+      "main": [
+        [
+          {
+            "node": "Save Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Attachments": {
+      "main": [
+        [
+          {
+            "node": "Group Saved Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Group Saved Attachments": {
+      "main": [
+        [
+          {
+            "node": "Record Processed Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Processed Email": {
+      "main": [
+        [
+          {
+            "node": "Label Processed Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Invalid Email": {
+      "main": [
+        [
+          {
+            "node": "Label Invalid Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "nodeGroups": [],
+  "tags": []
+}
