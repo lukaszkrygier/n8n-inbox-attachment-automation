@@ -2,7 +2,7 @@
 
 An n8n automation that classifies incoming Gmail messages, validates attachments, stores files by category and tracks processing outcomes in PostgreSQL. It helps reduce manual inbox sorting and keeps a record of processed and invalid messages.
 
-![Inbox & Attachment Automation workflow in n8n](assets/inbox-attachment-workflow.webp)
+![Inbox & Attachment Automation workflow in n8n](assets/inbox-attachment-workflow.png)
 
 ## How it works
 
